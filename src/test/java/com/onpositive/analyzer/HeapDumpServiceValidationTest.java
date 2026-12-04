@@ -4,6 +4,7 @@ import com.onpositive.analyzer.mcp.HeapDumpTools;
 import io.modelcontextprotocol.spec.McpSchema;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.netbeans.lib.profiler.heap.GCRoot;
 import org.netbeans.lib.profiler.heap.Heap;
@@ -70,14 +71,15 @@ class HeapDumpServiceValidationTest {
 
     @ParameterizedTest(name = "{0}")
     @MethodSource("invalidMcpRequests")
-    void invalidValuesBecomeMcpArgumentErrors(String name, McpRequest request) {
+    void invalidValuesBecomeMcpArgumentErrors(String name, McpSchema.CallToolRequest request, String expectedMessage) {
         TestMcpTools tools = TestMcpTools.from(new HeapDumpTools(new HeapDumpService()));
 
-        McpSchema.CallToolResult result = request.invoke(tools);
+        McpSchema.CallToolResult result = tools.call(request);
 
         assertTrue(result.isError());
-        assertTrue(content(result).contains("Invalid arguments:")
-                || content(result).contains("Error invoking method:"), content(result));
+        String message = TestMcpContent.text(result);
+        assertTrue(message.contains(expectedMessage),
+                () -> "Expected validation message '%s' in '%s'".formatted(expectedMessage, message));
     }
 
     private static Stream<Object[]> invalidRangeCalls() {
@@ -111,22 +113,24 @@ class HeapDumpServiceValidationTest {
         );
     }
 
-    private static Stream<Object[]> invalidMcpRequests() {
+    private static Stream<Arguments> invalidMcpRequests() {
         return Stream.of(
-                new Object[]{"class page", (McpRequest) tools -> tools.call(request("get_classes_by_max_instances_count", Map.of("from", -1, "to", 1)))},
-                new Object[]{"biggest objects", (McpRequest) tools -> tools.call(request("get_biggest_objects", Map.of("limit", -1)))},
-                new Object[]{"OQL", (McpRequest) tools -> tools.call(request("execute_oql", Map.of("query", "select 1", "max_results", -1)))},
-                new Object[]{"BM25", (McpRequest) tools -> tools.call(request("search_classes", Map.of("query", "x", "top_n", -1, "from", 0)))},
-                new Object[]{"one-shot analysis", (McpRequest) tools -> tools.call(request("analyze_heap_dump", Map.of("file_path", "missing.hprof", "limit", -1)))}
+                Arguments.of("class page",
+                        new McpSchema.CallToolRequest("get_classes_by_max_instances_count", Map.of("from", -1, "to", 1)),
+                        "Expected 0 <= from <= to, where to is exclusive"),
+                Arguments.of("biggest objects",
+                        new McpSchema.CallToolRequest("get_biggest_objects", Map.of("limit", -1)),
+                        "limit must be non-negative"),
+                Arguments.of("OQL",
+                        new McpSchema.CallToolRequest("execute_oql", Map.of("query", "select 1", "max_results", -1)),
+                        "max_results must be non-negative"),
+                Arguments.of("BM25",
+                        new McpSchema.CallToolRequest("search_classes", Map.of("query", "x", "top_n", -1, "from", 0)),
+                        "top_n must be non-negative"),
+                Arguments.of("one-shot analysis",
+                        new McpSchema.CallToolRequest("analyze_heap_dump", Map.of("file_path", "missing.hprof", "limit", -1)),
+                        "limit must be non-negative")
         );
-    }
-
-    private static McpSchema.CallToolRequest request(String name, Map<String, Object> arguments) {
-        return new McpSchema.CallToolRequest(name, arguments);
-    }
-
-    private static String content(McpSchema.CallToolResult result) {
-        return TestMcpContent.text(result);
     }
 
     private static Heap emptyHeap() {
@@ -168,10 +172,5 @@ class HeapDumpServiceValidationTest {
     @FunctionalInterface
     private interface RangeCall {
         Object invoke(HeapDumpService service, int from, int to) throws Exception;
-    }
-
-    @FunctionalInterface
-    private interface McpRequest {
-        McpSchema.CallToolResult invoke(TestMcpTools tools);
     }
 }

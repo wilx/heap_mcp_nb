@@ -47,28 +47,30 @@ A Model Context Protocol (MCP) server for analyzing Java heap dump files (.hprof
 | `get_classes_by_max_instances_size` | List classes sorted by total instance size descending (paginated, defaults 0-50) |
 | `get_class_by_name` | Get class details by fully qualified name (fields, static fields, superclass) |
 | `get_class_by_id` | Get class details by internal class ID |
-| `get_classes_by_regexp` | Search classes matching a regular expression (paginated) |
-| `search_classes` | Full-text search classes using BM25 ranking on names, fields, superclass; splits CamelCase/snake_case, filters stopwords |
-| `get_instances` | Paginate through instances of a class by class name (defaults 10 per page) |
+| `get_classes_by_regexp` | Search classes matching a regular expression (paginated, defaults 0-50) |
+| `search_classes` | Rank classes using BM25 over class names, superclass names, field names, and field types (defaults to 25 results starting at offset 0). Splits CamelCase and snake_case and filters stopwords |
+| `get_instances` | Paginate through instances of a class by class name (defaults 0-10) |
 | `get_duplicate_strings` | Group exact duplicate strings and sort by `total_bytes` or `duplicate_count` (paginated, escaped preview defaults to 200 characters) |
 | `get_duplicate_string_backing_arrays` | Drill into one duplicate string group by `representative_id`, returning each unique backing array and the String instance IDs that reference it |
 | `get_instance_by_id` | Get instance details including class, shallow size, field values, and object references |
 | `get_instance_retained_size` | Compute retained size of an instance by ID (separate from `get_instance_by_id` since retained size computation is costly and may fail) |
-| `get_biggest_objects` | Find largest objects by retained size |
+| `get_biggest_objects` | Find largest objects by retained size, up to the required `limit` |
 | `get_all_references` | Get incoming field and array-element references to an instance, including the referring object and field name or array index (paginated) |
 | `get_gc_roots` | View GC root references with pagination (defaults 0-50), including kind and instance info |
 | `get_system_properties` | Access JVM system properties captured in the heap dump |
-| `execute_oql` | Execute OQL queries and return structured rows (e.g., `select s.value from java.lang.String s`) |
-| `analyze_heap_dump` | One-shot: load a heap dump and return top classes by instance count |
+| `execute_oql` | Execute OQL queries and return structured rows (defaults to 100 rows) |
+| `analyze_heap_dump` | Load a heap dump and return the top classes by instance count as a text report (defaults to 10 classes) |
+
+For tools that take `from` and `to`, `from` is a zero-based inclusive offset and `to` is exclusive. IDs passed to tools are strings containing decimal or hexadecimal values.
 
 ## Requirements
 
-- Java 21 or higher
-- Maven 3.6+
+- Java 21 or later
+- Maven 3.6.3 or later to build from source
 
 ## Installing
 
-Download the JAR from the [releases page](https://github.com/anomalyco/heap_mcp_nb/releases).
+To run the version described here, [build the JAR from this checkout](#building). The upstream project publishes prebuilt JARs on its [releases page](https://github.com/32kda/heap_mcp_nb/releases).
 
 ## Building
 
@@ -90,17 +92,18 @@ The server is a Spring Boot application using Spring AI MCP server auto-configur
 
 ### Configuration
 
-#### For opencode
+#### For OpenCode
 
-Add to your `opencode.json`:
+In OpenCode v2, add the following local server to `opencode.json`. Replace the JAR path with the absolute path on your machine. See the [OpenCode MCP documentation](https://opencode.ai/docs/mcp-servers/) for configuration details.
 
 ```json
 {
-  "mcpServers": {
-    "heap-analyzer": {
-      "command": "java",
-      "args": ["-jar", "${workspace}/target/heap_mcp_nb-0.0.3.jar"],
-      "env": {}
+  "mcp": {
+    "servers": {
+      "heap-analyzer": {
+        "type": "local",
+        "command": ["java", "-jar", "/absolute/path/to/heap_mcp_nb-0.0.3.jar"]
+      }
     }
   }
 }
@@ -108,13 +111,14 @@ Add to your `opencode.json`:
 
 #### For Claude Desktop
 
+Add the server to `claude_desktop_config.json` and use the absolute path to the JAR.
+
 ```json
 {
   "mcpServers": {
     "heap-analyzer": {
       "command": "java",
-      "args": ["-jar", "path/to/heap_mcp_nb-0.0.3.jar"],
-      "env": {}
+      "args": ["-jar", "/absolute/path/to/heap_mcp_nb-0.0.3.jar"]
     }
   }
 }
@@ -135,7 +139,7 @@ mvn test -Dtest=McpClientIntegrationTest
 
 ## Usage Examples
 
-In tools like Trae, opencode, or Qwen CLI you can point to a .hprof file and ask e.g. "Find possible problems in this heap dump".
+In an MCP client, give the assistant the path to a `.hprof` file and ask it to identify potential problems in the dump.
 
 ### Typical Workflow
 
@@ -145,11 +149,11 @@ In tools like Trae, opencode, or Qwen CLI you can point to a .hprof file and ask
 3. get_classes_by_max_instances_count()     → Top classes by count
 4. get_class_by_name(name="com.example.MyLeakyClass")  → Inspect a suspicious class
 5. get_duplicate_strings(sort_by="total_bytes") → Find repeated string values and representative IDs
-6. get_duplicate_string_backing_arrays(representative_id=12345) → List unique backing arrays for one duplicate string group
+6. get_duplicate_string_backing_arrays(representative_id="12345") → List unique backing arrays for one duplicate string group
 7. get_instances(class_name="com.example.MyLeakyClass", from=0, to=5)  → Browse instances
-8. get_instance_by_id(id=12345)             → Full shallow-size details of a specific instance
-9. get_instance_retained_size(id=12345)     → Compute retained size (costly, separate call)
-10. get_all_references(id=12345)            → Find what holds this instance
+8. get_instance_by_id(id="12345")           → Inspect a specific instance and its shallow size
+9. get_instance_retained_size(id="12345")   → Compute retained size (costly, separate call)
+10. get_all_references(id="12345")          → Find what holds this instance
 ```
 
 `get_duplicate_strings` reports raw shallow bytes associated with the String objects and their distinct backing arrays. Within one duplicate-string group, backing arrays are deduplicated before contributing to `backingArrayShallowBytes` and `totalShallowBytes`. These figures are not retained size or estimated savings. Backing arrays shared by legacy substring spans can appear in more than one value group, so totals across rows are not necessarily additive. Use `get_duplicate_string_backing_arrays` with a row's `representativeInstanceId` as `representative_id` to list the unique backing arrays and the String instance IDs that reference them.
@@ -181,14 +185,18 @@ Input parameters use `@McpToolParam` for names, required flags, and descriptions
 
 ## Dependencies
 
-- **org.springframework.ai:spring-ai-starter-mcp-server** (2.0.0) - Spring AI MCP server auto-configuration
-- **io.modelcontextprotocol.sdk:mcp** (2.0.0) - MCP Java SDK client/server types
-- **org.netbeans.modules:org-netbeans-lib-profiler** (RELEASE300) - Heap analysis
-- **org.netbeans.modules:org-netbeans-modules-profiler-oql** (RELEASE300) - OQL engine
+The [POM](pom.xml) imports the Spring Boot and Spring AI BOMs. Spring Boot also manages the JUnit version.
+
+- **Spring Boot** (4.2.0) - Application runtime and executable JAR packaging
+- **org.springframework.ai:spring-ai-starter-mcp-server** (2.1.0) - Spring AI MCP server auto-configuration
+- **io.modelcontextprotocol.sdk:mcp** (2.2.0) - MCP Java SDK client/server types
+- **org.netbeans.modules:org-netbeans-lib-profiler** (RELEASE320) - Heap analysis
+- **org.netbeans.modules:org-netbeans-modules-profiler-oql** (RELEASE320) - OQL engine
 - **org.openjdk.nashorn:nashorn-core** (15.7) - JavaScript engine for OQL
-- **com.carrotsearch:hppc** (0.10.0) - Memory-efficient primitive collections
-- **org.apache.commons:commons-lang3** (3.20.0) - General utilities
-- **JUnit Jupiter** (5.13.4) - Testing framework
+- **com.carrotsearch:hppc** (0.13.0) - Memory-efficient primitive collections
+- **com.github.ben-manes.caffeine:caffeine** (3.3.1) - Bounded in-memory caches
+- **org.apache.commons:commons-lang3** (3.22.0) - General utilities
+- **JUnit Jupiter** (6.1.3) - Testing framework
 - **org.mockito:mockito-core** (5.23.0) - Test mocks
 
 ## License
